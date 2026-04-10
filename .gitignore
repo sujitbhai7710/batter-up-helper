@@ -39,3 +39,19 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# skills (internal, not needed for deployment)
+/skills/
+
+# download data files
+/download/
+
+# worklog
+/worklog.md
+
+# agent files
+AGENTS.md
+CLAUDE.md
+
+# lock files (except package-lock.json for CI)
+bun.lock

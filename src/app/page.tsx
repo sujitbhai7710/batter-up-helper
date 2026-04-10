@@ -61,6 +61,33 @@ interface GuessEntry {
 }
 
 // ============================
+// Client-side CDN Fetch Helpers
+// ============================
+
+const CDN_BASE = "https://d2p6wz32uy8hq3.cloudfront.net";
+
+function getDateStr(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+async function fetchCDNPlayers(dateStr: string): Promise<Player[]> {
+  const res = await fetch(`${CDN_BASE}/players_mlb${dateStr}.json`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data.players || []) as Player[];
+}
+
+async function fetchCDNGames(dateStr: string): Promise<Game[]> {
+  const res = await fetch(`${CDN_BASE}/games_batterup${dateStr}.json`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data.games || []) as Game[];
+}
+
+// ============================
 // Client-side MLB Data Logic
 // ============================
 
@@ -346,17 +373,62 @@ function TodayTab() {
   useEffect(() => {
     async function fetchData() {
       try {
-        const res = await fetch("/api/today");
-        if (!res.ok) throw new Error("Failed to fetch");
-        const data = await res.json();
-        setTodayData(data);
+        // Try today, then yesterday, then 2 days ago
+        let players: Player[] = [];
+        let games: Game[] = [];
+        let usedDate = "";
+
+        for (let i = 0; i < 3; i++) {
+          const d = new Date();
+          d.setDate(d.getDate() - i);
+          const dateStr = getDateStr(d);
+
+          const [p, g] = await Promise.all([
+            fetchCDNPlayers(dateStr),
+            fetchCDNGames(dateStr),
+          ]);
+
+          if (p.length > 0 || g.length > 0) {
+            players = p;
+            games = g;
+            usedDate = dateStr;
+            break;
+          }
+        }
+
+        if (games.length === 0) {
+          setError("Could not fetch game data");
+          return;
+        }
+
+        const todayGame = games.sort((a, b) => b.game_number - a.game_number)[0];
+        const todayPlayer = players.find((p) => p.player_id === String(todayGame.player_id));
+
+        setTodayData({
+          date: usedDate,
+          game: todayGame,
+          player: todayPlayer || null,
+          totalGames: games.length,
+          allGames: games,
+        });
 
         // Fetch archive
-        const archiveRes = await fetch("/api/archive?limit=30");
-        if (archiveRes.ok) {
-          const archiveData = await archiveRes.json();
-          setArchiveGames(archiveData.games || []);
+        const allArchiveGames: Game[] = [];
+        const seenIds = new Set<number>();
+        for (let i = 0; i < 7 && allArchiveGames.length < 30; i++) {
+          const d = new Date();
+          d.setDate(d.getDate() - i);
+          const dateStr = getDateStr(d);
+          const g = await fetchCDNGames(dateStr);
+          for (const game of g) {
+            if (!seenIds.has(game.game_number)) {
+              seenIds.add(game.game_number);
+              allArchiveGames.push(game);
+            }
+          }
         }
+        allArchiveGames.sort((a, b) => b.game_number - a.game_number);
+        setArchiveGames(allArchiveGames.slice(0, 30));
       } catch (e) {
         setError(e instanceof Error ? e.message : "Unknown error");
       } finally {
@@ -583,11 +655,16 @@ function SolverTab() {
   useEffect(() => {
     async function loadPlayers() {
       try {
-        const res = await fetch("/api/players");
-        if (res.ok) {
-          const data = await res.json();
-          setAllPlayers(data.players || []);
-          setPlayersLoaded(true);
+        for (let i = 0; i < 3; i++) {
+          const d = new Date();
+          d.setDate(d.getDate() - i);
+          const dateStr = getDateStr(d);
+          const players = await fetchCDNPlayers(dateStr);
+          if (players.length > 0) {
+            setAllPlayers(players);
+            setPlayersLoaded(true);
+            break;
+          }
         }
       } catch {
         // silent fail
