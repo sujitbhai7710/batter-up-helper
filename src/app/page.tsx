@@ -255,7 +255,7 @@ function compareGuess(guess: Player, answer: Player): GuessResult {
 }
 
 // ============================
-// Filter Function (correct for each column)
+// Filter Function (correct for each column - ALL colors filter!)
 // ============================
 
 function filterPlayers(
@@ -263,53 +263,78 @@ function filterPlayers(
   guessPlayer: Player,
   result: GuessResult
 ): Player[] {
+  const guessTensDigit = getTensDigit(guessPlayer.jersey_number);
+  const guessDiv = getTeamDivision(guessPlayer.team_name);
+  const guessLeague = getLeague(guessDiv);
+  const guessAge = calculateAge(guessPlayer.birth_date);
+  const guessPos = guessPlayer.position[0];
+
   return remaining.filter((p) => {
     if (p.player_id === guessPlayer.player_id) return false;
 
-    // Jersey
+    // Jersey # (green=exact, yellow=same tens digit, white=DIFFERENT tens digit)
     if (result.jersey === "green") {
       if (p.jersey_number !== guessPlayer.jersey_number) return false;
     } else if (result.jersey === "yellow") {
-      if (getTensDigit(p.jersey_number) !== getTensDigit(guessPlayer.jersey_number))
-        return false;
+      // Same tens digit (but not exact - already excluded above)
+      if (getTensDigit(p.jersey_number) !== guessTensDigit) return false;
+    } else {
+      // White: tens digit MUST be different
+      if (getTensDigit(p.jersey_number) === guessTensDigit) return false;
     }
-    // white: no filter needed (jersey white means tens digit differs, but we don't filter that out)
 
-    // Team: only green filters (team is never yellow in real game)
-    if (result.team === "green" && p.team_name !== guessPlayer.team_name) return false;
-    // team yellow: treat as no filter (shouldn't happen in real game, but user might set it)
+    // Team (green=exact, white=different team, never yellow)
+    if (result.team === "green") {
+      if (p.team_name !== guessPlayer.team_name) return false;
+    } else {
+      // White: NOT on the same team
+      if (p.team_name === guessPlayer.team_name) return false;
+    }
 
-    // Division
+    // Division (green=exact div, yellow=same league different div, white=different league)
     if (result.div === "green") {
-      if (getTeamDivision(p.team_name) !== getTeamDivision(guessPlayer.team_name)) return false;
+      if (getTeamDivision(p.team_name) !== guessDiv) return false;
     } else if (result.div === "yellow") {
-      if (getLeague(getTeamDivision(p.team_name)) !== getLeague(getTeamDivision(guessPlayer.team_name)))
-        return false;
+      // Same league but DIFFERENT division
+      const pLeague = getLeague(getTeamDivision(p.team_name));
+      if (pLeague !== guessLeague) return false;
+      if (getTeamDivision(p.team_name) === guessDiv) return false;
+    } else {
+      // White: entirely different league
+      if (getLeague(getTeamDivision(p.team_name)) === guessLeague) return false;
     }
-    // div white: no specific filter
 
-    // Born: only green filters (born is never yellow)
-    if (result.born === "green" && p.born !== guessPlayer.born) return false;
+    // Born (green=exact, white=different year, never yellow)
+    if (result.born === "green") {
+      if (p.born !== guessPlayer.born) return false;
+    } else {
+      // White: different birth year
+      if (p.born === guessPlayer.born) return false;
+    }
 
-    // Age
-    const guessAge = calculateAge(guessPlayer.birth_date);
+    // Age (green=exact, yellow=within 2, white=outside 2)
     const pAge = calculateAge(p.birth_date);
-    if (result.age === "green" && pAge !== guessAge) return false;
-    if (result.age === "yellow" && Math.abs(pAge - guessAge) > 2) return false;
-    if (result.age === "white" && pAge === guessAge) return false;
-
-    // Position
-    if (result.pos === "green" && p.position[0] !== guessPlayer.position[0]) return false;
-    if (result.pos === "yellow") {
-      const sameCat =
-        (isINF(guessPlayer.position[0]) && isINF(p.position[0])) ||
-        (isOF(guessPlayer.position[0]) && isOF(p.position[0]));
-      if (p.position[0] === guessPlayer.position[0] || !sameCat) return false;
+    if (result.age === "green") {
+      if (pAge !== guessAge) return false;
+    } else if (result.age === "yellow") {
+      if (Math.abs(pAge - guessAge) > 2) return false;
+    } else {
+      // White: age is NOT within 2 years (and not exact)
+      if (Math.abs(pAge - guessAge) <= 2) return false;
     }
-    if (result.pos === "white") {
-      const sameCat =
-        (isINF(guessPlayer.position[0]) && isINF(p.position[0])) ||
-        (isOF(guessPlayer.position[0]) && isOF(p.position[0]));
+
+    // Position (green=exact, yellow=same category different pos, white=diff category AND diff pos)
+    if (result.pos === "green") {
+      if (p.position[0] !== guessPos) return false;
+    } else if (result.pos === "yellow") {
+      // Same category (INF or OF) but different specific position
+      const sameCat = (isINF(guessPos) && isINF(p.position[0])) || (isOF(guessPos) && isOF(p.position[0]));
+      if (!sameCat) return false;
+      if (p.position[0] === guessPos) return false; // exact would be green
+    } else {
+      // White: NOT same position AND NOT same category
+      if (p.position[0] === guessPos) return false; // exact would be green
+      const sameCat = (isINF(guessPos) && isINF(p.position[0])) || (isOF(guessPos) && isOF(p.position[0]));
       if (sameCat) return false;
     }
 
@@ -318,56 +343,99 @@ function filterPlayers(
 }
 
 // ============================
-// Entropy-Based Solver
+// Hybrid Entropy + Minimax Solver
 // ============================
 
 function resultKey(r: GuessResult): string {
   return `${r.jersey}-${r.team}-${r.div}-${r.born}-${r.age}-${r.pos}`;
 }
 
-function calculateEntropy(guessPlayer: Player, possibleAnswers: Player[]): number {
-  if (possibleAnswers.length <= 1) return 0;
+interface GuessScore {
+  player: Player;
+  entropy: number;
+  worstCase: number;
+  score: number;
+}
+
+function scoreGuess(guessPlayer: Player, possibleAnswers: Player[]): GuessScore {
+  if (possibleAnswers.length <= 1) {
+    return { player: guessPlayer, entropy: 0, worstCase: 0, score: 0 };
+  }
 
   const patterns = new Map<string, number>();
   for (const answer of possibleAnswers) {
     if (answer.player_id === guessPlayer.player_id) continue;
     const result = compareGuess(guessPlayer, answer);
-    patterns.set(resultKey(result), (patterns.get(resultKey(result)) || 0) + 1);
+    const key = resultKey(result);
+    patterns.set(key, (patterns.get(key) || 0) + 1);
   }
 
-  let entropy = 0;
   const total = possibleAnswers.length - 1;
-  if (total <= 0) return 0;
+  if (total <= 0) return { player: guessPlayer, entropy: 0, worstCase: 0, score: 0 };
 
+  let entropy = 0;
+  let worstCase = 0;
   for (const count of patterns.values()) {
     if (count > 0) {
       const p = count / total;
       entropy -= p * Math.log2(p);
+      if (count > worstCase) worstCase = count;
     }
   }
-  return entropy;
+
+  // Hybrid score: 70% entropy + 30% minimax
+  // Entropy normalized by max possible (log2 of number of distinct patterns)
+  const maxEntropy = Math.log2(Math.max(patterns.size, 2));
+  const entropyNorm = maxEntropy > 0 ? entropy / maxEntropy : 0;
+
+  // Minimax: inverse of worst-case bucket ratio (higher = better)
+  const worstNorm = 1.0 - worstCase / total;
+
+  // Primary: prefer candidates (answers in the pool) to close out games faster
+  const isCandidate = possibleAnswers.some((a) => a.player_id === guessPlayer.player_id);
+  const candidateBonus = isCandidate ? 0.05 : 0;
+
+  const score = 0.65 * entropyNorm + 0.35 * worstNorm + candidateBonus;
+
+  return { player: guessPlayer, entropy, worstCase, score };
 }
 
 function getBestGuesses(
-  candidates: Player[],
+  remaining: Player[],
   allPlayers: Player[],
   limit: number = 10
-): { player: Player; entropy: number }[] {
-  if (candidates.length === 0) return [];
-  if (candidates.length === 1) return [{ player: candidates[0], entropy: 0 }];
+): GuessScore[] {
+  if (remaining.length === 0) return [];
+  if (remaining.length === 1) return [{ player: remaining[0], entropy: 0, worstCase: 0, score: 0 }];
 
-  // Sample candidates for entropy calc to avoid freezing
-  let pool = candidates;
-  if (candidates.length > 150) {
-    pool = [...candidates].sort(() => Math.random() - 0.5).slice(0, 150);
+  // Search ALL eligible players (not just remaining) for probe guesses
+  // This is the MIT/WordleBot approach: non-candidate guesses often provide more info
+  let searchPool: Player[];
+  if (remaining.length <= 10) {
+    // Small pool: only search remaining candidates (they can close out the game)
+    searchPool = remaining;
+  } else {
+    // Larger pool: search all eligible players for maximum info gain
+    searchPool = allPlayers;
   }
 
-  const scored = pool.map((guess) => ({
-    player: guess,
-    entropy: calculateEntropy(guess, candidates),
-  }));
+  // For very large pools, sample to avoid UI freeze in interactive mode
+  if (searchPool.length > 300) {
+    // Prioritize remaining candidates + sample from rest
+    const remainingSet = new Set(remaining.map((p) => p.player_id));
+    const fromRemaining = searchPool.filter((p) => remainingSet.has(p.player_id));
+    const others = searchPool.filter((p) => !remainingSet.has(p.player_id));
+    // Shuffle and take top portion
+    const shuffled = [...others].sort(() => Math.random() - 0.5);
+    searchPool = [...fromRemaining, ...shuffled.slice(0, 200)];
+  }
 
-  return scored.sort((a, b) => b.entropy - a.entropy).slice(0, limit);
+  const scored = searchPool.map((guess) => scoreGuess(guess, remaining));
+
+  // Sort by score (higher = better), tiebreak by worstCase (lower = better)
+  scored.sort((a, b) => b.score - a.score || a.worstCase - b.worstCase);
+
+  return scored.slice(0, limit);
 }
 
 // ============================
@@ -379,49 +447,25 @@ function runBacktestForGame(
   allEligible: Player[]
 ): { guessesNeeded: number; poolSizes: number[]; success: boolean } {
   let remaining = allEligible.filter((p) => p.player_id !== answer.player_id);
-  const poolSizes: number[] = [remaining.length + 1]; // +1 for the answer itself
-  const maxGuesses = 8;
+  const poolSizes: number[] = [remaining.length + 1];
+  const maxGuesses = 6; // Hard cap
 
   for (let i = 0; i < maxGuesses; i++) {
-    if (remaining.length <= 1) {
-      // Check if remaining has the answer (it was filtered out, so <=1 means we found it)
+    if (remaining.length === 0) {
       return { guessesNeeded: i, poolSizes, success: true };
     }
 
-    // Get best guess from remaining
+    // Use the improved solver: search all eligible for best guess
     const best = getBestGuesses(remaining, allEligible, 5);
     if (best.length === 0) break;
 
     const guessPlayer = best[0].player;
 
-    // Compute colors
+    // Compute colors against the actual answer
     const result = compareGuess(guessPlayer, answer);
 
-    // Filter
-    remaining = remaining.filter((p) => {
-      if (p.player_id === guessPlayer.player_id) return false;
-      // Apply all filters
-      if (result.jersey === "green" && p.jersey_number !== guessPlayer.jersey_number) return false;
-      if (result.team === "green" && p.team_name !== guessPlayer.team_name) return false;
-      if (result.div === "green" && getTeamDivision(p.team_name) !== getTeamDivision(guessPlayer.team_name)) return false;
-      if (result.div === "yellow" && getLeague(getTeamDivision(p.team_name)) !== getLeague(getTeamDivision(guessPlayer.team_name))) return false;
-      if (result.born === "green" && p.born !== guessPlayer.born) return false;
-      const gAge = calculateAge(guessPlayer.birth_date);
-      const pAge = calculateAge(p.birth_date);
-      if (result.age === "green" && pAge !== gAge) return false;
-      if (result.age === "yellow" && Math.abs(pAge - gAge) > 2) return false;
-      if (result.age === "white" && pAge === gAge) return false;
-      if (result.pos === "green" && p.position[0] !== guessPlayer.position[0]) return false;
-      if (result.pos === "yellow") {
-        const sc = (isINF(guessPlayer.position[0]) && isINF(p.position[0])) || (isOF(guessPlayer.position[0]) && isOF(p.position[0]));
-        if (p.position[0] === guessPlayer.position[0] || !sc) return false;
-      }
-      if (result.pos === "white") {
-        const sc = (isINF(guessPlayer.position[0]) && isINF(p.position[0])) || (isOF(guessPlayer.position[0]) && isOF(p.position[0]));
-        if (sc) return false;
-      }
-      return true;
-    });
+    // Filter using the fixed filterPlayers function (includes ALL color filters)
+    remaining = filterPlayers(remaining, guessPlayer, result);
 
     poolSizes.push(remaining.length + 1);
 
@@ -850,7 +894,7 @@ function SolverTab() {
   const computedBest = useMemo(() => {
     if (guesses.length === 0) return [];
     return getBestGuesses(remaining, eligiblePlayers, 10);
-  }, [guesses, remaining, eligiblePlayers]);
+  }, [guesses.length, remaining.length, eligiblePlayers]);
 
   function handleApplyGuess() {
     if (!selectedPlayer) return;
@@ -914,7 +958,7 @@ function SolverTab() {
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
             <Sparkles size={20} className="text-baseball-yellow" />
-            <h2 className="text-lg font-bold text-foreground">Entropy Solver</h2>
+            <h2 className="text-lg font-bold text-foreground">Smart Solver</h2>
           </div>
           <div className="flex items-center gap-3">
             <div className="text-sm">
@@ -1131,7 +1175,7 @@ function SolverTab() {
               <h2 className="text-lg font-bold text-foreground">Best Next Guesses</h2>
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Ranked by information entropy (higher = more likely to narrow down)
+              Ranked by hybrid score: 65% entropy + 35% minimax (higher = better)
             </p>
           </div>
           <div className="max-h-96 overflow-y-auto">
@@ -1167,11 +1211,17 @@ function SolverTab() {
                         </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-3">
                       <div className="text-right">
-                        <div className="text-xs text-muted-foreground">Entropy</div>
+                        <div className="text-xs text-muted-foreground">Score</div>
                         <div className="text-sm font-mono font-medium text-baseball-yellow">
-                          {item.entropy.toFixed(2)}
+                          {item.score.toFixed(3)}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] text-muted-foreground">Worst</div>
+                        <div className="text-xs font-mono text-muted-foreground">
+                          {item.worstCase}
                         </div>
                       </div>
                       <ChevronRight size={14} className="text-muted-foreground" />
@@ -1271,7 +1321,7 @@ function BacktestTab() {
             game,
             answer: null,
             guessesNeeded: -1,
-            maxGuesses: 8,
+            maxGuesses: 6,
             poolSizes: [],
             success: false,
           });
@@ -1283,7 +1333,7 @@ function BacktestTab() {
           game,
           answer,
           guessesNeeded: result.guessesNeeded,
-          maxGuesses: 8,
+          maxGuesses: 6,
           poolSizes: result.poolSizes,
           success: result.success,
         });
@@ -1328,9 +1378,9 @@ function BacktestTab() {
           <h2 className="text-lg font-bold text-foreground">Solver Backtest</h2>
         </div>
         <p className="text-sm text-muted-foreground mb-4">
-          Tests the entropy-based solver against the last 15 real games. For each game, the solver picks the
-          highest-entropy guess, computes the actual color result against the answer, filters the player pool,
-          and repeats until the answer is found or 8 guesses are used.
+          Tests the hybrid entropy+minimax solver against the last 15 real games. For each game, the solver picks the
+          highest-scoring guess (65% entropy + 35% minimax worst-case), uses probe guesses from outside the candidate
+          pool when beneficial, applies all 6 color filters per guess, and repeats until solved or 6 guesses are used.
         </p>
 
         <div className="flex items-center gap-4 mb-4 text-sm">
