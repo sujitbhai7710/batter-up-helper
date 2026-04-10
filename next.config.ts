@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "export",
-  basePath: "/batterup-helper",
+  basePath: "/batter-up-helper",
   images: {
     unoptimized: true,
   },
